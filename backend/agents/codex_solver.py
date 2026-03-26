@@ -49,6 +49,8 @@ REASONING_EFFORT: dict[str, str] = {
     "gpt-5.3-codex": "xhigh",
 }
 
+VALID_SERVICE_TIERS = {"fast", "flex"}
+
 
 def _next_id() -> int:
     return next(_rpc_counter)
@@ -188,6 +190,7 @@ class CodexSolver:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
+            env=self.settings.codex_env(),
         )
 
         self._reader_task = asyncio.create_task(self._read_loop())
@@ -215,9 +218,17 @@ class CodexSolver:
             "cwd": "/challenge",
             "approvalPolicy": "on-request",
             "sandbox": "read-only",
-            "serviceTier": "default",
             "dynamicTools": SANDBOX_TOOLS,
         }
+        service_tier = getattr(self.settings, "codex_service_tier", "fast").strip().lower()
+        if service_tier not in VALID_SERVICE_TIERS:
+            logger.warning(
+                "[%s] Invalid CODEX_SERVICE_TIER=%r; falling back to 'fast'",
+                self.agent_name,
+                service_tier,
+            )
+            service_tier = "fast"
+        thread_params["serviceTier"] = service_tier
         # Reasoning effort for models that support it
         reasoning = REASONING_EFFORT.get(self.model_id)
         if reasoning:

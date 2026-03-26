@@ -1,4 +1,4 @@
-"""Docker sandbox for CTF challenge solving — native async via aiodocker."""
+"""Container sandbox for CTF challenge solving — supports Docker and Podman via aiodocker."""
 
 from __future__ import annotations
 
@@ -22,6 +22,40 @@ CONTAINER_LABEL = "ctf-agent"
 _start_semaphore: asyncio.Semaphore | None = None
 _active_count: int = 0
 _count_lock = asyncio.Lock()
+
+# Runtime configuration — set once at startup via configure_runtime()
+_runtime: str = "docker"
+_socket: str = ""
+
+
+def configure_runtime(runtime: str, socket: str = "") -> None:
+    """Configure the container runtime. Call once at startup before any sandbox use.
+
+    Args:
+        runtime: "docker" or "podman"
+        socket:  Explicit socket URL (e.g. "unix:///run/user/1000/podman/podman.sock").
+                 Leave empty to use the default for the runtime.
+    """
+    global _runtime, _socket
+    _runtime = runtime.lower()
+    _socket = socket
+    logger.debug("Container runtime: %s (socket=%r)", _runtime, _socket or "<default>")
+
+
+def get_host_gateway() -> str:
+    """Hostname used to reach the host from inside a container.
+
+    Docker: host.docker.internal (requires ExtraHosts injection)
+    Podman: host.containers.internal (added automatically by Podman)
+    """
+    return "host.containers.internal" if _runtime == "podman" else "host.docker.internal"
+
+
+def _make_docker() -> aiodocker.Docker:
+    """Create an aiodocker client pointing at the right socket."""
+    if _socket:
+        return aiodocker.Docker(url=_socket)
+    return aiodocker.Docker()
 
 _WARN_THRESHOLDS = {100, 200, 500}
 
@@ -49,7 +83,7 @@ async def _track_stop() -> None:
 async def cleanup_orphan_containers() -> None:
     """Kill any leftover ctf-agent containers from a previous run."""
     try:
-        docker = aiodocker.Docker()
+        docker = _make_docker()
         try:
             containers = await docker.containers.list(
                 all=True,
@@ -109,7 +143,7 @@ class DockerSandbox:
     async def start(self) -> None:
         sem = _start_semaphore or asyncio.Semaphore(50)
         async with sem:
-            self._docker = aiodocker.Docker()
+            self._docker = _make_docker()
 
             self.workspace_dir = tempfile.mkdtemp(prefix="ctf-workspace-")
 
@@ -123,6 +157,9 @@ class DockerSandbox:
             if Path(meta_yml).exists():
                 binds.append(f"{meta_yml}:/challenge/metadata.yml:ro")
 
+            # Podman adds host.containers.internal automatically; Docker needs an explicit entry.
+            extra_hosts = [] if _runtime == "podman" else ["host.docker.internal:host-gateway"]
+
             config = {
                 "Image": self.image,
                 "Cmd": ["sleep", "infinity"],
@@ -131,7 +168,7 @@ class DockerSandbox:
                 "Labels": {CONTAINER_LABEL: "true"},
                 "HostConfig": {
                     "Binds": binds,
-                    "ExtraHosts": ["host.docker.internal:host-gateway"],
+                    "ExtraHosts": extra_hosts,
                     "CapAdd": ["SYS_ADMIN", "SYS_PTRACE"],
                     "SecurityOpt": ["seccomp=unconfined"],
                     "Devices": [{"PathOnHost": "/dev/loop-control", "PathInContainer": "/dev/loop-control", "CgroupPermissions": "rwm"}],

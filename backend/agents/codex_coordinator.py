@@ -153,6 +153,7 @@ class CodexCoordinator:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
+            env=self.deps.settings.codex_env(),
         )
         self._reader_task = asyncio.create_task(self._read_loop())
 
@@ -329,10 +330,11 @@ async def run_codex_coordinator(
     no_submit: bool = False,
     coordinator_model: str | None = None,
     msg_port: int = 0,
+    local_only: bool = False,
 ) -> dict[str, Any]:
     """Run the Codex coordinator with the shared event loop."""
     ctfd, cost_tracker, deps = build_deps(
-        settings, model_specs, challenges_root, no_submit,
+        settings, model_specs, challenges_root, no_submit, local_only=local_only,
     )
     deps.msg_port = msg_port
 

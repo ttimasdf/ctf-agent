@@ -112,10 +112,11 @@ async def run_claude_coordinator(
     no_submit: bool = False,
     coordinator_model: str | None = None,
     msg_port: int = 0,
+    local_only: bool = False,
 ) -> dict[str, Any]:
     """Run the Claude Agent SDK coordinator with the shared event loop."""
     ctfd, cost_tracker, deps = build_deps(
-        settings, model_specs, challenges_root, no_submit,
+        settings, model_specs, challenges_root, no_submit, local_only=local_only,
     )
     deps.msg_port = msg_port
 

@@ -45,6 +45,7 @@ class CoordinatorDeps:
     no_submit: bool = False
     max_concurrent_challenges: int = 10
 
+    local_only: bool = False  # Use local ./challenges folder; skip CTFd API
     msg_port: int = 0  # 0 = auto-pick free port
 
     # Runtime state

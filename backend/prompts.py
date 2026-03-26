@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+logger = logging.getLogger(__name__)
 
 from backend.tools.core import IMAGE_EXTS_FOR_VISION as IMAGE_EXTS
 
@@ -46,12 +49,111 @@ def list_distfiles(challenge_dir: str) -> list[str]:
     return sorted(f.name for f in dist.iterdir() if f.is_file())
 
 
+# ---------------------------------------------------------------------------
+# README.md → metadata.yml
+# ---------------------------------------------------------------------------
+
+_KV_RE = re.compile(
+    r"^\*{0,2}(category|points?|value|tags?|connection(?:\s*info)?|flag\s*format)\*{0,2}"
+    r"\s*:?\s*(.+)",
+    re.IGNORECASE,
+)
+
+
+def readme_to_metadata(readme_path: Path, folder_name: str) -> dict:
+    """Parse a README.md and return a metadata dict compatible with ChallengeMeta."""
+    text = readme_path.read_text(errors="replace")
+    lines = text.splitlines()
+
+    # Name: first "# Heading", fallback to folder name
+    name = folder_name
+    for line in lines:
+        s = line.strip()
+        if s.startswith("# "):
+            name = s[2:].strip()
+            break
+
+    category = ""
+    value = 0
+    connection_info = ""
+    tags: list[str] = []
+
+    for line in lines:
+        m = _KV_RE.match(line.strip())
+        if not m:
+            continue
+        key = m.group(1).lower().strip()
+        val = m.group(2).strip().strip("*").strip("`").strip()
+        if "category" in key:
+            category = val
+        elif "point" in key or key == "value":
+            try:
+                value = int(re.sub(r"[^\d]", "", val) or "0")
+            except ValueError:
+                pass
+        elif "tag" in key:
+            tags = [t.strip() for t in re.split(r"[,/|]", val) if t.strip()]
+        elif "connection" in key:
+            connection_info = val
+
+    # Fallback: scan for bare `nc host port` or a URL
+    if not connection_info:
+        for line in lines:
+            s = line.strip().strip("`")
+            if re.match(r"nc\s+\S+\s+\d+", s):
+                connection_info = s
+                break
+            m2 = re.search(r"https?://\S+", s)
+            if m2:
+                connection_info = m2.group(0).rstrip(")")
+                break
+
+    return {
+        "name": name,
+        "category": category,
+        "description": text.strip(),
+        "value": value,
+        "connection_info": connection_info,
+        "tags": tags,
+        "solves": 0,
+    }
+
+
+def generate_metadata_if_missing(challenge_dir: Path) -> bool:
+    """Generate metadata.yml from README.md when metadata.yml is absent.
+
+    Returns True if a new metadata.yml was written, False otherwise.
+    """
+    meta_path = challenge_dir / "metadata.yml"
+    if meta_path.exists():
+        return False
+
+    # Accept README.md case-insensitively
+    readme_path: Path | None = None
+    for p in challenge_dir.iterdir():
+        if p.is_file() and p.name.lower() == "readme.md":
+            readme_path = p
+            break
+
+    if readme_path is None:
+        return False
+
+    meta = readme_to_metadata(readme_path, challenge_dir.name)
+    meta_path.write_text(
+        yaml.dump(meta, allow_unicode=True, default_flow_style=False, sort_keys=False)
+    )
+    logger.info("Generated metadata.yml for '%s' from README.md", meta["name"])
+    return True
+
+
 def _rewrite_connection_info(conn: str) -> str:
-    """Replace localhost/127.0.0.1 with host.docker.internal for bridge networking."""
+    """Replace localhost/127.0.0.1 with the container-to-host gateway hostname."""
     if not conn:
         return conn
-    conn = re.sub(r"\blocalhost\b", "host.docker.internal", conn)
-    conn = re.sub(r"\b127\.0\.0\.1\b", "host.docker.internal", conn)
+    from backend.sandbox import get_host_gateway
+    host = get_host_gateway()
+    conn = re.sub(r"\blocalhost\b", host, conn)
+    conn = re.sub(r"\b127\.0\.0\.1\b", host, conn)
     return conn
 
 

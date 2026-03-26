@@ -15,6 +15,20 @@ logger = logging.getLogger(__name__)
 
 
 async def do_fetch_challenges(deps: CoordinatorDeps) -> str:
+    if deps.local_only:
+        result = [
+            {
+                "name": meta.name,
+                "category": meta.category,
+                "value": meta.value,
+                "solves": meta.solves,
+                "status": "unsolved",
+                "description": (meta.description or "")[:200],
+            }
+            for meta in deps.challenge_metas.values()
+        ]
+        return json.dumps(result, indent=2)
+
     challenges = await deps.ctfd.fetch_all_challenges()
     solved = await deps.ctfd.fetch_solved_names()
     result = [
@@ -32,7 +46,10 @@ async def do_fetch_challenges(deps: CoordinatorDeps) -> str:
 
 
 async def do_get_solve_status(deps: CoordinatorDeps) -> str:
-    solved = await deps.ctfd.fetch_solved_names()
+    if deps.local_only:
+        solved: set[str] = set()
+    else:
+        solved = await deps.ctfd.fetch_solved_names()
     swarm_status = {name: swarm.get_status() for name, swarm in deps.swarms.items()}
     return json.dumps({"solved": sorted(solved), "active_swarms": swarm_status}, indent=2)
 
@@ -57,6 +74,8 @@ async def do_spawn_swarm(deps: CoordinatorDeps, challenge_name: str) -> str:
 
     # Auto-pull challenge if needed
     if challenge_name not in deps.challenge_dirs:
+        if deps.local_only:
+            return f"Challenge '{challenge_name}' not found in local challenges folder ({deps.challenges_root})"
         challenges = await deps.ctfd.fetch_all_challenges()
         ch_data = next((c for c in challenges if c.get("name") == challenge_name), None)
         if not ch_data:
@@ -104,6 +123,9 @@ async def do_check_swarm_status(deps: CoordinatorDeps, challenge_name: str) -> s
 async def do_submit_flag(deps: CoordinatorDeps, challenge_name: str, flag: str) -> str:
     if deps.no_submit:
         return f'DRY RUN — would submit "{flag.strip()}" for {challenge_name}'
+    if deps.local_only:
+        deps.results[challenge_name] = {"flag": flag.strip(), "submit": "local"}
+        return f'LOCAL MODE — flag recorded: "{flag.strip()}" for {challenge_name}'
     try:
         result = await deps.ctfd.submit_flag(challenge_name, flag)
         return result.display

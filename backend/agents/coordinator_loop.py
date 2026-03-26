@@ -14,7 +14,7 @@ from backend.cost_tracker import CostTracker
 from backend.ctfd import CTFdClient
 from backend.deps import CoordinatorDeps
 from backend.models import DEFAULT_MODELS
-from backend.poller import CTFdPoller
+from backend.poller import CTFdPoller, LocalFolderPoller
 from backend.prompts import ChallengeMeta
 
 logger = logging.getLogger(__name__)
@@ -30,6 +30,7 @@ def build_deps(
     no_submit: bool = False,
     challenge_dirs: dict[str, str] | None = None,
     challenge_metas: dict[str, ChallengeMeta] | None = None,
+    local_only: bool = False,
 ) -> tuple[CTFdClient, CostTracker, CoordinatorDeps]:
     """Create CTFd client, cost tracker, and coordinator deps."""
     ctfd = CTFdClient(
@@ -49,13 +50,18 @@ def build_deps(
         model_specs=specs,
         challenges_root=challenges_root,
         no_submit=no_submit,
+        local_only=local_only,
         max_concurrent_challenges=getattr(settings, "max_concurrent_challenges", 10),
         challenge_dirs=challenge_dirs or {},
         challenge_metas=challenge_metas or {},
     )
 
-    # Pre-load already-pulled challenges
+    # Pre-load already-pulled challenges (auto-generate metadata.yml from README.md if needed)
+    from backend.prompts import generate_metadata_if_missing
     for d in Path(challenges_root).iterdir():
+        if not d.is_dir():
+            continue
+        generate_metadata_if_missing(d)
         meta_path = d / "metadata.yml"
         if meta_path.exists():
             meta = ChallengeMeta.from_yaml(meta_path)
@@ -82,7 +88,12 @@ async def run_event_loop(
         turn_fn: Async function that sends a message to the coordinator LLM.
         status_interval: Seconds between status updates.
     """
-    poller = CTFdPoller(ctfd=ctfd, interval_s=5.0)
+    if deps.local_only:
+        poller: CTFdPoller | LocalFolderPoller = LocalFolderPoller(
+            challenges_root=deps.challenges_root, interval_s=5.0
+        )
+    else:
+        poller = CTFdPoller(ctfd=ctfd, interval_s=5.0)
     await poller.start()
 
     # Start operator message HTTP endpoint

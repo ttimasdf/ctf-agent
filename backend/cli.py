@@ -36,6 +36,7 @@ def _setup_logging(verbose: bool = False) -> None:
 @click.option("--challenge", default=None, help="Solve a single challenge directory")
 @click.option("--challenges-dir", default="challenges", help="Directory for challenge files")
 @click.option("--no-submit", is_flag=True, help="Dry run — don't submit flags")
+@click.option("--local", "local_only", is_flag=True, help="Load challenges from --challenges-dir; no CTFd required")
 @click.option("--coordinator-model", default=None, help="Model for coordinator (default: claude-opus-4-6)")
 @click.option("--coordinator", default="claude", type=click.Choice(["claude", "codex"]), help="Coordinator backend")
 @click.option("--max-challenges", default=10, type=int, help="Max challenges solved concurrently")
@@ -49,6 +50,7 @@ def main(
     challenge: str | None,
     challenges_dir: str,
     no_submit: bool,
+    local_only: bool,
     coordinator_model: str | None,
     coordinator: str,
     max_challenges: int,
@@ -68,10 +70,16 @@ def main(
         settings.ctfd_token = ctfd_token
     settings.max_concurrent_challenges = max_challenges
 
+    from backend.sandbox import configure_runtime
+    configure_runtime(settings.container_runtime, settings.podman_socket)
+
     model_specs = list(models) if models else list(DEFAULT_MODELS)
 
     console.print("[bold]CTF Agent v2[/bold]")
-    console.print(f"  CTFd: {settings.ctfd_url}")
+    if local_only:
+        console.print(f"  Mode: LOCAL (challenges from {challenges_dir})")
+    else:
+        console.print(f"  CTFd: {settings.ctfd_url}")
     console.print(f"  Models: {', '.join(model_specs)}")
     console.print(f"  Image: {settings.sandbox_image}")
     console.print(f"  Max challenges: {max_challenges}")
@@ -80,7 +88,7 @@ def main(
     if challenge:
         asyncio.run(_run_single(settings, challenge, model_specs, no_submit, max_challenges))
     else:
-        asyncio.run(_run_coordinator(settings, model_specs, challenges_dir, no_submit, coordinator_model, coordinator, max_challenges, msg_port))
+        asyncio.run(_run_coordinator(settings, model_specs, challenges_dir, no_submit, coordinator_model, coordinator, max_challenges, msg_port, local_only))
 
 
 async def _run_single(
@@ -101,10 +109,13 @@ async def _run_single(
     configure_semaphore(max_containers)
     await cleanup_orphan_containers()
 
+    from backend.prompts import generate_metadata_if_missing
+
     challenge_path = Path(challenge_dir)
+    generate_metadata_if_missing(challenge_path)
     meta_path = challenge_path / "metadata.yml"
     if not meta_path.exists():
-        console.print(f"[red]No metadata.yml found in {challenge_dir}[/red]")
+        console.print(f"[red]No metadata.yml or README.md found in {challenge_dir}[/red]")
         sys.exit(1)
 
     meta = ChallengeMeta.from_yaml(meta_path)
@@ -153,6 +164,7 @@ async def _run_coordinator(
     coordinator_backend: str,
     max_challenges: int,
     msg_port: int = 0,
+    local_only: bool = False,
 ) -> None:
     """Run the full coordinator (continuous until Ctrl+C)."""
     from backend.sandbox import cleanup_orphan_containers, configure_semaphore
@@ -171,6 +183,7 @@ async def _run_coordinator(
             no_submit=no_submit,
             coordinator_model=coordinator_model,
             msg_port=msg_port,
+            local_only=local_only,
         )
     else:
         from backend.agents.claude_coordinator import run_claude_coordinator
@@ -181,6 +194,7 @@ async def _run_coordinator(
             no_submit=no_submit,
             coordinator_model=coordinator_model,
             msg_port=msg_port,
+            local_only=local_only,
         )
 
     console.print("\n[bold]Final Results:[/bold]")
